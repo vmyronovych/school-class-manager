@@ -65,6 +65,8 @@ jobs:
         shell: powershell
         run: |
           Expand-Archive (Get-ChildItem out/scm-setup-*.zip).FullName out/kit
+          python tests/test_setup_checks.py out/kit/scm.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & out/kit/scm.exe setup --help
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & out/kit/scm.exe join --help

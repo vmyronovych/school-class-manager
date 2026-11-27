@@ -2,6 +2,7 @@ using Scm.Cli;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
+Console.OutputEncoding = new System.Text.UTF8Encoding(false);
 var app = new CommandApp();
 app.Configure(config =>
 {

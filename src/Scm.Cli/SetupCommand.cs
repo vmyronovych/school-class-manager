@@ -10,6 +10,9 @@ namespace Scm.Cli;
 
 internal sealed class SetupOptions : CommandSettings
 {
+    [CommandOption("--check"), Description("Перевірити передумови й завершити роботу.")]
+    public bool CheckOnly { get; init; }
+
     [CommandOption("--instance <NAME>"), Description("Назва VM у Multipass.")]
     public string Instance { get; init; } = "school-server";
 }
@@ -33,26 +36,22 @@ internal sealed class SetupCommand : Command<SetupOptions>
             throw new ArgumentException("Укажіть назву окремої VM у Multipass.");
         var arch = Host.Metadata("BundleArchitecture");
         var digest = Host.Metadata("BundleHash");
-        if (digest.Length != 64)
-            throw new InvalidOperationException("Використайте CLI зі зібраного комплекту.");
         var version = typeof(SetupCommand).Assembly.GetName().Version!.ToString(3);
         var bundle = Path.Combine(AppContext.BaseDirectory, $"scm-{version}-{arch}.tar.gz");
-        AnsiConsole.MarkupLine("Перевіряю серверний архів…");
-        if (Host.Hash(bundle) != digest)
-            throw new InvalidDataException("Контрольна сума архіву відрізняється. Розпакуйте комплект знову.");
         var windowsCli = Path.Combine(AppContext.BaseDirectory, "scm.exe");
-        if (!File.Exists(windowsCli)) throw new FileNotFoundException("Розпакуйте комплект повністю. Бракує scm.exe.");
-        using var list = JsonDocument.Parse(Mp(true, "list", "--format", "json"));
-        var existing = list.RootElement.GetProperty("list").EnumerateArray().Any(vm => vm.GetProperty("name").GetString() == instance);
-        if (!existing)
+        var checks = new SetupChecks();
+        checks.Inspect(bundle, digest, windowsCli, arch, instance);
+        checks.Print();
+        if (checks.Blocked) return 1;
+        if (settings.CheckOnly) return 0;
+        if (checks.HasWarnings && !AnsiConsole.Confirm("Продовжити з попередженнями?", false)) return 1;
+        if (!checks.Existing)
         {
             if (instance != "school-server") throw new InvalidOperationException("Для нового сервера використайте назву school-server.");
             if (!AnsiConsole.Confirm("Створити Ubuntu VM для школи?", false)) return 1;
             string network;
             if (OperatingSystem.IsWindows())
             {
-                if (Mp(true, "get", "local.driver") != "hyperv")
-                    throw new InvalidOperationException("Виберіть драйвер Hyper-V у Multipass.");
                 network = Host.PowerShell("network.ps1", true);
             }
             else
@@ -66,7 +65,7 @@ internal sealed class SetupCommand : Command<SetupOptions>
                 "--disk", FormattableString.Invariant($"{disk}G"));
         }
         else Mp(false, "start", instance);
-        if (OperatingSystem.IsWindows() && Mp(true, "get", "local.driver") == "hyperv")
+        if (OperatingSystem.IsWindows() && checks.HyperV)
             Host.PowerShell("vm-start.ps1", false, ("SCM_INSTANCE", instance));
 
         string Guest(bool capture, params string[] args) => Mp(capture, ["exec", instance, "--", .. args]);
