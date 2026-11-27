@@ -24,6 +24,12 @@ jobs:
       - run: dotnet test -c Release
       - run: python3 tests/test_folder_redirection.py
       - run: bash deploy/package.sh amd64
+      - name: Package the offline Windows setup wizard
+        run: python3 deploy/package-cli.py out/scm-*-amd64.tar.gz win-x64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scm-setup-win-x64
+          path: out/scm-setup-*-win-x64.zip
       - run: npm --prefix web test -- --run
       - name: Extract the same MSI that schools receive
         run: tar -xzf out/scm-*-amd64.tar.gz -C out --wildcards './*.msi'
@@ -51,3 +57,24 @@ jobs:
         run: |
           $msi = (Get-ChildItem out/*.msi).FullName
           python tests/windows-agent/smoke.py $msi
+      - uses: actions/download-artifact@v4
+        with:
+          name: scm-setup-win-x64
+          path: out
+      - name: Run the packaged CLI and validate Windows PowerShell scripts
+        shell: powershell
+        run: |
+          Expand-Archive (Get-ChildItem out/scm-setup-*.zip).FullName out/kit
+          & out/kit/scm.exe setup --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & out/kit/scm.exe join --help
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Get-ChildItem src/Scm.Cli/Assets/*.ps1 | ForEach-Object {
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseInput(
+              [IO.File]::ReadAllText($_.FullName), [ref]$null, [ref]$errors)
+            if ($errors) { throw ($errors -join [Environment]::NewLine) }
+          }
+          & out/kit/scm.exe join --kit out
+          if ($LASTEXITCODE -ne 1) { throw 'Missing kit must fail before changing the PC' }
+          exit 0

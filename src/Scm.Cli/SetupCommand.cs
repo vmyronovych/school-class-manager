@@ -1,0 +1,124 @@
+using System.ComponentModel;
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Spectre.Console;
+using Spectre.Console.Cli;
+
+namespace Scm.Cli;
+
+internal sealed class SetupOptions : CommandSettings
+{
+    [CommandOption("--instance <NAME>"), Description("Назва VM у Multipass.")]
+    public string Instance { get; init; } = "school-server";
+}
+
+internal sealed class SetupCommand : Command<SetupOptions>
+{
+    private static string Ask(string title, string pattern, string? suggestion = null)
+    {
+        var prompt = new TextPrompt<string>(title).Validate(x => Regex.IsMatch(x, pattern, RegexOptions.CultureInvariant),
+            "Перевірте формат значення.");
+        if (suggestion is not null) prompt.DefaultValue(suggestion);
+        return AnsiConsole.Prompt(prompt);
+    }
+
+    private static string Mp(bool capture, params string[] args) => Host.Run("multipass", capture, args);
+
+    public override int Execute(CommandContext context, SetupOptions settings, CancellationToken cancellationToken)
+    {
+        var instance = settings.Instance;
+        if (!Regex.IsMatch(instance, @"^[a-z][a-z0-9-]{0,60}[a-z0-9]$") || instance == "primary")
+            throw new ArgumentException("Укажіть назву окремої VM у Multipass.");
+        var arch = Host.Metadata("BundleArchitecture");
+        var digest = Host.Metadata("BundleHash");
+        if (digest.Length != 64)
+            throw new InvalidOperationException("Використайте CLI зі зібраного комплекту.");
+        var version = typeof(SetupCommand).Assembly.GetName().Version!.ToString(3);
+        var bundle = Path.Combine(AppContext.BaseDirectory, $"scm-{version}-{arch}.tar.gz");
+        AnsiConsole.MarkupLine("Перевіряю серверний архів…");
+        if (Host.Hash(bundle) != digest)
+            throw new InvalidDataException("Контрольна сума архіву відрізняється. Розпакуйте комплект знову.");
+        var windowsCli = Path.Combine(AppContext.BaseDirectory, "scm.exe");
+        if (!File.Exists(windowsCli)) throw new FileNotFoundException("Розпакуйте комплект повністю. Бракує scm.exe.");
+        using var list = JsonDocument.Parse(Mp(true, "list", "--format", "json"));
+        var existing = list.RootElement.GetProperty("list").EnumerateArray().Any(vm => vm.GetProperty("name").GetString() == instance);
+        if (!existing)
+        {
+            if (instance != "school-server") throw new InvalidOperationException("Для нового сервера використайте назву school-server.");
+            if (!AnsiConsole.Confirm("Створити Ubuntu VM для школи?", false)) return 1;
+            string network;
+            if (OperatingSystem.IsWindows())
+            {
+                if (Mp(true, "get", "local.driver") != "hyperv")
+                    throw new InvalidOperationException("Виберіть драйвер Hyper-V у Multipass.");
+                network = Host.PowerShell("network.ps1", true);
+            }
+            else
+            {
+                using var networks = JsonDocument.Parse(Mp(true, "networks", "--format", "json"));
+                var names = networks.RootElement.GetProperty("list").EnumerateArray().Select(n => n.GetProperty("name").GetString()!);
+                network = AnsiConsole.Prompt(new SelectionPrompt<string>().Title("Мережа шкільного класу").AddChoices(names));
+            }
+            var disk = AnsiConsole.Prompt(new TextPrompt<int>("Обсяг диска VM у ГіБ").DefaultValue(64).Validate(n => n >= 16));
+            Mp(false, "launch", "24.04", "--name", instance, "--network", network, "--cpus", "2", "--memory", "4G",
+                "--disk", FormattableString.Invariant($"{disk}G"));
+        }
+        else Mp(false, "start", instance);
+        if (OperatingSystem.IsWindows() && Mp(true, "get", "local.driver") == "hyperv")
+            Host.PowerShell("vm-start.ps1", false, ("SCM_INSTANCE", instance));
+
+        string Guest(bool capture, params string[] args) => Mp(capture, ["exec", instance, "--", .. args]);
+        if (Guest(true, "hostname", "-s") != "school-server" || Guest(true, "dpkg", "--print-architecture") != arch)
+            throw new InvalidOperationException("Перевірте ім’я хоста school-server та архітектуру комплекту.");
+        using var links = JsonDocument.Parse(Guest(true, "ip", "-j", "address"));
+        var addresses = links.RootElement.EnumerateArray().SelectMany(link =>
+            link.GetProperty("addr_info").EnumerateArray().Where(a => a.GetProperty("family").GetString() == "inet" && a.GetProperty("scope").GetString() == "global")
+                .Select(a => $"{a.GetProperty("local").GetString()}  ({link.GetProperty("ifname").GetString()}, {link.GetProperty("address").GetString()})")).ToArray();
+        if (addresses.Length == 0) throw new InvalidOperationException("VM ще не отримала IPv4-адреси. Перевірте підключення й DHCP.");
+        var choice = AnsiConsole.Prompt(new SelectionPrompt<string>().Title("Виберіть адресу VM у мережі учнівських ПК").AddChoices(addresses));
+        var address = choice.Split(' ')[0];
+        var realm = Ask("Повне ім’я шкільного домену", @"^(?=.{1,240}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]*$").ToLowerInvariant();
+        var domain = Ask("Коротке ім’я домену", "^[A-Za-z][A-Za-z0-9-]{0,14}$", "SCHOOL").ToUpperInvariant();
+        var dns = AnsiConsole.Prompt(new TextPrompt<string>("IPv4-адреса чинного сервера DNS школи").Validate(x =>
+            IPAddress.TryParse(x, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() == x
+            && !IPAddress.IsLoopback(ip) && x != "0.0.0.0" && x != address));
+        var teacher = Ask("Логін учителя", @"^[a-z][a-z0-9._-]{0,19}$", "teacher01");
+        if (!AnsiConsole.Confirm($"Адресу {address} закріплено за VM. Налаштувати домен {realm} на цій VM?", false)) return 1;
+
+        var remote = Guest(true, "mktemp", "-d", "/tmp/scm-setup.XXXXXXXXXX");
+        if (!Regex.IsMatch(remote, "^/tmp/scm-setup[.][A-Za-z0-9]{10}$")) throw new InvalidDataException("Невідомий шлях у VM.");
+        var local = Directory.CreateTempSubdirectory("scm-setup-");
+        try
+        {
+            var script = Path.Combine(local.FullName, "setup.py");
+            File.WriteAllText(script, Host.Resource("setup.py"));
+            Mp(false, "transfer", bundle, $"{instance}:{remote}/release.tar.gz");
+            Mp(false, "transfer", script, $"{instance}:{remote}/setup.py");
+            Guest(false, "sudo", "python3", remote + "/setup.py", remote + "/release.tar.gz", digest, realm, domain, address, dns, teacher);
+            var share = $"/var/lib/samba/sysvol/{realm}/scripts/scm";
+            var msi = $"ScmAgent-{version}-x64.msi";
+            Guest(false, "sudo", "install", "-m", "0644", share + "/" + msi, remote + "/" + msi);
+            Guest(false, "sudo", "install", "-m", "0644", share + "/school-ca.cer", remote + "/school-ca.cer");
+            Mp(false, "transfer", $"{instance}:{remote}/{msi}", Path.Combine(local.FullName, msi));
+            Mp(false, "transfer", $"{instance}:{remote}/school-ca.cer", Path.Combine(local.FullName, "school-ca.cer"));
+            if (Host.Hash(Path.Combine(local.FullName, msi)) != Host.Metadata("AgentHash"))
+                throw new InvalidDataException("Сервер видав інший інсталятор агента.");
+            var kit = Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, $"school-{realm}-{Guid.NewGuid():N}")).FullName;
+            File.Copy(Path.Combine(local.FullName, msi), Path.Combine(kit, msi));
+            File.Copy(Path.Combine(local.FullName, "school-ca.cer"), Path.Combine(kit, "school-ca.cer"));
+            File.WriteAllText(Path.Combine(kit, "school.json"), JsonSerializer.Serialize(new { realm, domain, address,
+                caSha256 = Host.Hash(Path.Combine(local.FullName, "school-ca.cer")), agentSha256 = Host.Metadata("AgentHash"), msi }));
+            File.Copy(windowsCli, Path.Combine(kit, "scm.exe"));
+            AnsiConsole.WriteLine($"Комплект учнівського ПК: {kit}");
+            AnsiConsole.WriteLine($"Панель учителя: https://school-server.{realm}:8443");
+        }
+        finally
+        {
+            local.Delete(true);
+            Guest(false, "rm", "-rf", "--", remote);
+        }
+        return 0;
+    }
+}

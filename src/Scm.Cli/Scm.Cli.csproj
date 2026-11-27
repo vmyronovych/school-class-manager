@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>scm</AssemblyName>
+    <RootNamespace>Scm.Cli</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Spectre.Console.Cli" Version="0.57.2" />
+    <EmbeddedResource Include="Assets/*" />
+    <AssemblyMetadata Include="BundleHash" Value="$(ScmBundleHash)" />
+    <AssemblyMetadata Include="AgentHash" Value="$(ScmAgentHash)" />
+    <AssemblyMetadata Include="BundleArchitecture" Value="$(ScmBundleArchitecture)" />
+  </ItemGroup>
+</Project>
