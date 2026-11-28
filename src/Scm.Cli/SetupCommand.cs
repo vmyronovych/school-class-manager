@@ -40,7 +40,21 @@ internal sealed class SetupCommand : Command<SetupOptions>
         var bundle = Path.Combine(AppContext.BaseDirectory, $"scm-{version}-{arch}.tar.gz");
         var windowsCli = Path.Combine(AppContext.BaseDirectory, "scm.exe");
         var checks = new SetupChecks();
-        checks.Inspect(bundle, digest, windowsCli, arch, instance);
+        bool sourceBuild = arch.Length == 0 && digest.Length == 0 && Host.Metadata("AgentHash").Length == 0;
+        if (sourceBuild)
+        {
+            AnsiConsole.WriteLine("Запуск із вихідного коду. Перевіряю готовність хоста.");
+            if (!settings.CheckOnly)
+            {
+                AnsiConsole.WriteLine("Для перевірки додайте --check. Для встановлення на тестовій VM скористайтеся deploy/dev-setup.py (docs/development.md).");
+                return 1;
+            }
+        }
+        else
+        {
+            checks.InspectBundle(bundle, digest, windowsCli, arch);
+        }
+        checks.InspectHost(instance);
         checks.Print();
         if (checks.Blocked) return 1;
         if (settings.CheckOnly) return 0;

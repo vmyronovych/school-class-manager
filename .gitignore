@@ -68,3 +68,6 @@ out/
 # Python validation caches
 __pycache__/
 *.pyc
+
+# Optional SDK installed for this checkout.
+/.dotnet/

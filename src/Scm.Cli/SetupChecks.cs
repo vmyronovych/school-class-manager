@@ -30,10 +30,16 @@ internal sealed class SetupChecks
         }
     }
 
-    internal void Inspect(string bundle, string digest, string windowsCli, string arch, string instance)
+    private static string? HostArchitecture => (OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), RuntimeInformation.OSArchitecture) switch
     {
-        bool compatible = (OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture == Architecture.X64 && arch == "amd64")
-            || (OperatingSystem.IsMacOS() && RuntimeInformation.OSArchitecture == Architecture.Arm64 && arch == "arm64");
+        (true, _, Architecture.X64) => "amd64",
+        (_, true, Architecture.Arm64) => "arm64",
+        _ => null
+    };
+
+    internal void InspectBundle(string bundle, string digest, string windowsCli, string arch)
+    {
+        bool compatible = arch == HostArchitecture && HostArchitecture is not null;
         Add(compatible ? "ok" : "error", "Комплект для хоста", compatible ? arch : "Візьміть комплект win-x64 для Windows x64 або osx-arm64 для Mac з Apple silicon.");
         Probe("Серверний архів", "Розпакуйте повний комплект.", () =>
         {
@@ -42,7 +48,12 @@ internal sealed class SetupChecks
         });
         bool exe = File.Exists(windowsCli);
         Add(exe ? "ok" : "error", "CLI для учнівського ПК", exe ? "scm.exe є в комплекті." : "Бракує scm.exe. Розпакуйте комплект повністю.");
+    }
 
+    internal void InspectHost(string instance)
+    {
+        if (HostArchitecture is null)
+            Add("error", "Платформа хоста", "Для розгортання VM потрібен Windows x64 або Mac з Apple silicon.");
         bool listed = false;
         Probe("Multipass", "Установіть Multipass, перевірте його службу й доступ до неї.", () =>
         {
