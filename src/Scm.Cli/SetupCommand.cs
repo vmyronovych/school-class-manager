@@ -107,12 +107,10 @@ internal sealed class SetupCommand : Command<SetupOptions>
         if (Guest(true, "hostname", "-s") != "school-server" || Guest(true, "dpkg", "--print-architecture") != arch)
             throw new InvalidOperationException("Перевірте ім’я хоста school-server та архітектуру комплекту.");
         using var links = JsonDocument.Parse(Guest(true, "ip", "-j", "address"));
-        var addresses = links.RootElement.EnumerateArray().SelectMany(link =>
-            link.GetProperty("addr_info").EnumerateArray().Where(a => a.GetProperty("family").GetString() == "inet" && a.GetProperty("scope").GetString() == "global")
-                .Select(a => $"{a.GetProperty("local").GetString()}  ({link.GetProperty("ifname").GetString()}, {link.GetProperty("address").GetString()})")).ToArray();
-        if (addresses.Length == 0) throw new InvalidOperationException("VM ще не отримала IPv4-адреси. Перевірте підключення й DHCP.");
-        var choice = AnsiConsole.Prompt(new SelectionPrompt<string>().Title("Виберіть адресу VM у мережі учнівських ПК").AddChoices(addresses));
-        var address = choice.Split(' ')[0];
+        var savedSite = checks.Existing
+            ? Guest(true, "sudo", "sh", "-c", "if test -f /var/lib/scm-setup/site.json; then cat /var/lib/scm-setup/site.json; fi")
+            : "";
+        var address = ServerAddressPrompt.Select(links.RootElement, savedSite);
         var realm = Ask("Повне ім’я шкільного домену", @"^(?=.{1,240}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]*$").ToLowerInvariant();
         var domain = Ask("Коротке ім’я домену", "^[A-Za-z][A-Za-z0-9-]{0,14}$", "SCHOOL").ToUpperInvariant();
         var dns = AnsiConsole.Prompt(new TextPrompt<string>("IPv4-адреса чинного сервера DNS школи").Validate(x =>
