@@ -29,13 +29,6 @@ internal static class ServerAddressPrompt
         }
 
         AnsiConsole.WriteLine("Звірте IP і MAC з резервуванням DHCP на маршрутизаторі класу.");
-        if (choices.Count > 1)
-        {
-            AnsiConsole.WriteLine("Якщо сумніваєтеся, перевірте адреси в PowerShell на учнівському ПК.");
-            foreach (var choice in choices)
-                AnsiConsole.WriteLine($"  Test-NetConnection {choice.Ip} -Port 22");
-            AnsiConsole.WriteLine("TcpTestSucceeded: True означає, що ПК може підключитися до цієї адреси. Якщо доступні кілька адрес, звірте MAC на маршрутизаторі.");
-        }
 
         return AnsiConsole.Prompt(new SelectionPrompt<Address>()
             .Title("Виберіть адресу сервера для учнівських ПК")
