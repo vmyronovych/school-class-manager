@@ -30,7 +30,7 @@ internal sealed class SetupChecks
         }
     }
 
-    private static string? HostArchitecture => (OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), RuntimeInformation.OSArchitecture) switch
+    internal static string? HostArchitecture => (OperatingSystem.IsWindows(), OperatingSystem.IsMacOS(), RuntimeInformation.OSArchitecture) switch
     {
         (true, _, Architecture.X64) => "amd64",
         (_, true, Architecture.Arm64) => "arm64",

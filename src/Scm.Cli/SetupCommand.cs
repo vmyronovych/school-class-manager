@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.ComponentModel;
 using System.Net;
 using System.Net.Sockets;
@@ -29,6 +30,35 @@ internal sealed class SetupCommand : Command<SetupOptions>
 
     private static string Mp(bool capture, params string[] args) => Host.Run("multipass", capture, args);
 
+    private static int RunFromCheckout(string version, string architecture, string instance)
+    {
+        var root = new DirectoryInfo(Environment.CurrentDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "deploy", "dev-setup.py")))
+            root = root.Parent;
+        if (root is null)
+            throw new InvalidOperationException("Запустіть команду з клону репозиторію School Class Manager.");
+
+        var archive = Path.Combine(root.FullName, "out", $"scm-{version}-{architecture}.tar.gz");
+        if (!File.Exists(archive) || !File.Exists(archive + ".sha256"))
+            throw new FileNotFoundException($"Для встановлення потрібні {archive} та файл .sha256 поруч. Як зібрати архів, описано в docs/development.md.");
+
+        AnsiConsole.WriteLine($"Готую комплект для встановлення з {Path.GetFileName(archive)}.");
+        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        var start = new ProcessStartInfo(python) { UseShellExecute = false };
+        foreach (var arg in new[] { Path.Combine(root.FullName, "deploy", "dev-setup.py"), archive, "--instance", instance })
+            start.ArgumentList.Add(arg);
+        try
+        {
+            using var process = Process.Start(start) ?? throw new IOException(python);
+            process.WaitForExit();
+            return process.ExitCode;
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 2)
+        {
+            throw new InvalidOperationException($"Для підготовки комплекту встановіть Python 3.11 або новіший. Команда {python} має бути доступна в терміналі.", ex);
+        }
+    }
+
     public override int Execute(CommandContext context, SetupOptions settings, CancellationToken cancellationToken)
     {
         var instance = settings.Instance;
@@ -41,19 +71,10 @@ internal sealed class SetupCommand : Command<SetupOptions>
         var windowsCli = Path.Combine(AppContext.BaseDirectory, "scm.exe");
         var checks = new SetupChecks();
         bool sourceBuild = arch.Length == 0 && digest.Length == 0 && Host.Metadata("AgentHash").Length == 0;
-        if (sourceBuild)
-        {
-            AnsiConsole.WriteLine("Запуск із вихідного коду. Перевіряю готовність хоста.");
-            if (!settings.CheckOnly)
-            {
-                AnsiConsole.WriteLine("Для перевірки додайте --check. Для встановлення на тестовій VM скористайтеся deploy/dev-setup.py (docs/development.md).");
-                return 1;
-            }
-        }
-        else
-        {
+        if (sourceBuild && !settings.CheckOnly && SetupChecks.HostArchitecture is string hostArch)
+            return RunFromCheckout(version, hostArch, instance);
+        if (!sourceBuild)
             checks.InspectBundle(bundle, digest, windowsCli, arch);
-        }
         checks.InspectHost(instance);
         checks.Print();
         if (checks.Blocked) return 1;
