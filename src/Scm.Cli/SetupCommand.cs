@@ -20,10 +20,17 @@ internal sealed class SetupOptions : CommandSettings
 
 internal sealed class SetupCommand : Command<SetupOptions>
 {
-    private static string Ask(string title, string pattern, string? suggestion = null)
+    private static string Ask(string title, string pattern, string? suggestion = null, string? configured = null)
     {
-        var prompt = new TextPrompt<string>(title).Validate(x => Regex.IsMatch(x, pattern, RegexOptions.CultureInvariant),
-            "Перевірте формат значення.");
+        var prompt = new TextPrompt<string>(title).Validate(x =>
+        {
+            if (!Regex.IsMatch(x, pattern, RegexOptions.CultureInvariant))
+                return ValidationResult.Error("Перевірте формат значення.");
+            if (configured is not null && !string.Equals(x, configured, StringComparison.OrdinalIgnoreCase))
+                return ValidationResult.Error(Markup.Escape($"У конфігурації сервера вказано {configured}. Натисніть Enter, щоб прийняти це ім’я."));
+            return ValidationResult.Success();
+        });
+        suggestion = configured ?? suggestion;
         if (suggestion is not null) prompt.DefaultValue(suggestion);
         return AnsiConsole.Prompt(prompt);
     }
@@ -107,17 +114,35 @@ internal sealed class SetupCommand : Command<SetupOptions>
         if (Guest(true, "hostname", "-s") != "school-server" || Guest(true, "dpkg", "--print-architecture") != arch)
             throw new InvalidOperationException("Перевірте ім’я хоста school-server та архітектуру комплекту.");
         using var links = JsonDocument.Parse(Guest(true, "ip", "-j", "address"));
-        var savedSite = checks.Existing
-            ? Guest(true, "sudo", "sh", "-c", "if test -f /var/lib/scm-setup/site.json; then cat /var/lib/scm-setup/site.json; fi")
-            : "";
-        var address = ServerAddressPrompt.Select(links.RootElement, savedSite);
-        var realm = Ask("Повне ім’я шкільного домену", @"^(?=.{1,240}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]*$").ToLowerInvariant();
-        var domain = Ask("Коротке ім’я домену", "^[A-Za-z][A-Za-z0-9-]{0,14}$", "SCHOOL").ToUpperInvariant();
-        var dns = AnsiConsole.Prompt(new TextPrompt<string>("IPv4-адреса чинного сервера DNS школи").Validate(x =>
-            IPAddress.TryParse(x, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork && ip.ToString() == x
-            && !IPAddress.IsLoopback(ip) && x != "0.0.0.0" && x != address));
-        var teacher = Ask("Логін учителя", @"^[a-z][a-z0-9._-]{0,19}$", "teacher01");
-        if (!AnsiConsole.Confirm($"Адресу {address} закріплено за VM. Налаштувати домен {realm} на цій VM?", false)) return 1;
+        using var siteInfo = JsonDocument.Parse(Guest(true, "sudo", "python3", "-c", Host.Resource("inspect-site.py")));
+        var site = siteInfo.RootElement;
+        var provisioned = site.GetProperty("provisioned").GetBoolean();
+        var address = ServerAddressPrompt.Select(links.RootElement, site);
+        string? Stored(string key) => site.TryGetProperty(key, out var property) ? property.GetString() : null;
+        var configuredRealm = Stored("realm")?.ToLowerInvariant();
+        var configuredDomain = Stored("domain")?.ToUpperInvariant();
+        if (provisioned)
+            AnsiConsole.WriteLine($"На сервері вже налаштовано домен {configuredRealm} ({configuredDomain}). Натискайте Enter, щоб прийняти його імена.");
+        var realm = Ask("Повне ім’я шкільного домену", @"^(?=.{1,240}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z][a-zA-Z0-9-]*$",
+            configured: configuredRealm).ToLowerInvariant();
+        var domain = Ask("Коротке ім’я домену", "^[A-Za-z][A-Za-z0-9-]{0,14}$", "SCHOOL", configuredDomain).ToUpperInvariant();
+
+        bool ValidDns(string? value) => IPAddress.TryParse(value, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork
+            && ip.ToString() == value && !IPAddress.IsLoopback(ip) && value != "0.0.0.0" && value != address;
+        var configuredDns = Stored("dns_forwarder");
+        var dnsPrompt = new TextPrompt<string>("IPv4-адреса чинного сервера DNS школи");
+        if (ValidDns(configuredDns))
+            dnsPrompt.DefaultValue(configuredDns!);
+        var dns = AnsiConsole.Prompt(dnsPrompt.Validate(x =>
+        {
+            if (!ValidDns(x)) return ValidationResult.Error("Укажіть IPv4-адресу зовнішнього для домену сервера DNS.");
+            if (ValidDns(configuredDns) && configuredDns != x)
+                return ValidationResult.Error($"Поточна конфігурація використовує {configuredDns}. Натисніть Enter, щоб прийняти цю адресу.");
+            return ValidationResult.Success();
+        }));
+        var teacher = Ask("Логін учителя", @"^[a-z][a-z0-9._-]{0,19}$", provisioned ? Stored("teacher") : "teacher01");
+        var action = provisioned ? $"Продовжити налаштування панелі для домену {realm}?" : $"Налаштувати домен {realm} на цій VM?";
+        if (!AnsiConsole.Confirm(Markup.Escape($"Адресу {address} закріплено за VM. {action}"), false)) return 1;
 
         var remote = Guest(true, "mktemp", "-d", "/tmp/scm-setup.XXXXXXXXXX");
         if (!Regex.IsMatch(remote, "^/tmp/scm-setup[.][A-Za-z0-9]{10}$")) throw new InvalidDataException("Невідомий шлях у VM.");

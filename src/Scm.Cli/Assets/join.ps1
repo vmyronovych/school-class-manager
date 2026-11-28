@@ -11,7 +11,12 @@ $ip = @(Resolve-DnsName -Name $fqdn -Type A -Server $site.address -DnsOnly | Whe
 if (!$dc.Count -or !$ip.Count) { throw 'Сервер DNS не підтвердив адресу контролера домену.' }
 $adapters = @(Get-NetAdapter | Where-Object Status -eq Up)
 for ($i=0; $i -lt $adapters.Count; $i++) { Write-Host "[$($i+1)] $($adapters[$i].Name)" }
-$n = [int](Read-Host 'Номер адаптера шкільної мережі')
+if (!$adapters.Count) { throw 'Немає активного мережевого адаптера.' }
+$prompt = 'Номер адаптера шкільної мережі'
+if ($adapters.Count -eq 1) { $prompt += ' [1]' }
+$answer = Read-Host $prompt
+if ($null -eq $answer) { throw 'Ввід скасовано.' }
+$n = if ($answer -eq '' -and $adapters.Count -eq 1) { 1 } else { [int]$answer }
 if ($n -lt 1 -or $n -gt $adapters.Count) { throw 'Невідомий мережевий адаптер.' }
 $adapter = $adapters[$n-1]
 $dns = Get-DnsClientServerAddress -InterfaceIndex $adapter.ifIndex -AddressFamily IPv4

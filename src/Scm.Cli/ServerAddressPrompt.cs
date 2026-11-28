@@ -7,7 +7,7 @@ internal static class ServerAddressPrompt
 {
     private sealed record Address(string Ip, string Interface, string Mac);
 
-    internal static string Select(JsonElement links, string savedSite)
+    internal static string Select(JsonElement links, JsonElement site)
     {
         var choices = links.EnumerateArray().SelectMany(link =>
             link.GetProperty("addr_info").EnumerateArray()
@@ -18,22 +18,25 @@ internal static class ServerAddressPrompt
             throw new InvalidOperationException("VM ще не отримала IPv4-адреси. Перевірте підключення й DHCP.");
 
         Address? saved = null;
-        if (savedSite.Length > 0)
+        if (site.TryGetProperty("address", out var savedAddress))
         {
-            using var site = JsonDocument.Parse(savedSite);
-            var ip = site.RootElement.GetProperty("address").GetString();
-            var nic = site.RootElement.GetProperty("lan_interface").GetString();
+            var ip = savedAddress.GetString();
+            var nic = site.GetProperty("lan_interface").GetString();
             saved = choices.Find(a => a.Ip == ip && a.Interface == nic);
             if (saved is null)
                 throw new InvalidOperationException($"Збережена адреса {ip} на {nic} відсутня у VM. Перевірте мережевий адаптер і резервування DHCP на маршрутизаторі класу.");
         }
+
+        var preferred = saved;
+        if (preferred is null && site.TryGetProperty("resolved_address", out var resolved))
+            preferred = choices.Find(a => a.Ip == resolved.GetString());
 
         AnsiConsole.WriteLine("Звірте IP і MAC з резервуванням DHCP на маршрутизаторі класу.");
 
         return AnsiConsole.Prompt(new SelectionPrompt<Address>()
             .Title("Виберіть адресу сервера для учнівських ПК")
             .UseConverter(a => Markup.Escape($"{a.Ip}  ({a.Interface}, MAC {a.Mac})" +
-                (a == saved ? " — збережена адреса сервера" : "")))
-            .AddChoices(choices.OrderByDescending(a => a == saved))).Ip;
+                (a == saved ? " — збережена адреса сервера" : a == preferred ? " — адреса за доменним іменем сервера" : "")))
+            .AddChoices(choices.OrderByDescending(a => a == preferred))).Ip;
     }
 }
