@@ -4,4 +4,5 @@
 - [Межі доступу й тестове середовище](docs/development.md#межі-доступу-й-тестове-середовище)
 - [Значення за замовчуванням у CLI](docs/development.md#значення-за-замовчуванням-у-cli)
 - [Як писати документацію проєкту](.agents/skills/write-documentation/SKILL.md)
+- [Як писати опис PR і коментарі до рядків змін](.agents/skills/write-pr-description/SKILL.md)
 - [Правила української мови для документації та інтерфейсу](.agents/skills/ukrainian-language/SKILL.md)
