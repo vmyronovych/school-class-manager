@@ -32,16 +32,27 @@ def samba_parameter(name):
     return result.stdout.strip()
 
 
+def teacher_suggestion():
+    group = subprocess.run(['samba-tool', 'group', 'listmembers', 'vchyteli'],
+                           text=True, capture_output=True)
+    if group.returncode:
+        return None
+    members = group.stdout.lower().splitlines()
+    if len(members) == 1 and re.fullmatch(r'[a-z][a-z0-9._-]{0,19}', members[0]):
+        return members[0]
+    if not members:
+        users = subprocess.run(['samba-tool', 'user', 'list'], text=True, capture_output=True)
+        if users.returncode == 0 and 'teacher01' not in users.stdout.lower().splitlines():
+            return 'teacher01'
+    return None
+
+
 if __name__ == '__main__':
     site = inspect_site(Path('/var/lib/scm-setup/site.json'),
                         Path('/var/lib/samba/private/sam.ldb'),
                         Path('/etc/scm-panel'), samba_parameter)
     if site['provisioned']:
-        group = subprocess.run(['samba-tool', 'group', 'listmembers', 'vchyteli'],
-                               text=True, capture_output=True)
-        members = group.stdout.lower().splitlines()
-        if group.returncode == 0 and len(members) == 1 and re.fullmatch(r'[a-z][a-z0-9._-]{0,19}', members[0]):
-            site['teacher'] = members[0]
+        site['teacher'] = teacher_suggestion()
         if 'address' not in site:
             try:
                 ips = set(socket.gethostbyname_ex('school-server.' + site['realm'])[2])

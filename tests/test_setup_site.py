@@ -4,8 +4,11 @@ import json
 from runpy import run_path
 from tempfile import TemporaryDirectory
 import unittest
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
-inspect_site = run_path(str(Path(__file__).resolve().parents[1] / 'src/Scm.Cli/Assets/inspect-site.py'))['inspect_site']
+discovery = run_path(str(Path(__file__).resolve().parents[1] / 'src/Scm.Cli/Assets/inspect-site.py'))
+inspect_site = discovery['inspect_site']
 
 
 class SetupSiteTests(unittest.TestCase):
@@ -39,6 +42,21 @@ class SetupSiteTests(unittest.TestCase):
         self.record.write_text('{"realm":"OTHER.TEST"}')
         with self.assertRaises(SystemExit):
             self.inspect()
+
+
+class TeacherSuggestionTests(unittest.TestCase):
+    def test_existing_teacher_or_available_new_login(self):
+        for group, users, expected in [
+            ('Teacher02', None, 'teacher02'),
+            ('teacher02\nteacher03', None, None),
+            ('', 'Administrator', 'teacher01'),
+            ('', 'Administrator\nTEACHER01', None),
+            ('', None, None),
+        ]:
+            with self.subTest(group=group, users=users):
+                replies = [CompletedProcess([], 0, group), CompletedProcess([], int(users is None), users)]
+                with patch('subprocess.run', side_effect=replies):
+                    self.assertEqual(discovery['teacher_suggestion'](), expected)
 
 
 if __name__ == '__main__':

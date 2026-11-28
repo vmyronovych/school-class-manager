@@ -140,7 +140,9 @@ internal sealed class SetupCommand : Command<SetupOptions>
                 return ValidationResult.Error($"Поточна конфігурація використовує {configuredDns}. Натисніть Enter, щоб прийняти цю адресу.");
             return ValidationResult.Success();
         }));
-        var teacher = Ask("Логін учителя", @"^[a-z][a-z0-9._-]{0,19}$", provisioned ? Stored("teacher") : "teacher01");
+        AnsiConsole.WriteLine("Administrator керує доменом. Для роботи з учнями у вебпанелі вчитель входить під власним логіном.");
+        AnsiConsole.WriteLine("Укажіть логін чинного вчителя або виберіть вільний. Для вільного логіна майстер після підтвердження попросить задати пароль і створить обліковий запис.");
+        var teacher = Ask("Логін учителя для входу у вебпанель", @"^[a-z][a-z0-9._-]{0,19}$", provisioned ? Stored("teacher") : "teacher01");
         var action = provisioned ? $"Продовжити налаштування панелі для домену {realm}?" : $"Налаштувати домен {realm} на цій VM?";
         if (!AnsiConsole.Confirm(Markup.Escape($"Адресу {address} закріплено за VM. {action}"), false)) return 1;
 
