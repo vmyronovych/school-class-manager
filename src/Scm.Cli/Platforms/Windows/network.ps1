@@ -20,7 +20,7 @@ if ($switches.Count -gt 0) {
 } else {
     $adapters = @(Get-NetAdapter -Physical | Where-Object Status -eq Up)
     for ($i = 0; $i -lt $adapters.Count; $i++) { [Console]::Error.WriteLine("[$($i+1)] $($adapters[$i].Name)") }
-    [Console]::Error.WriteLine('Мережевий зв’язок хоста короткочасно перерветься.')
+    [Console]::Error.WriteLine("Мережевий зв’язок хоста короткочасно перерветься.")
     $n = Read-NetworkIndex $adapters.Count 'Введіть номер дротового адаптера для нового зовнішнього комутатора.'
     (New-VMSwitch -Name 'SCM-LAN' -NetAdapterName $adapters[$n-1].Name -AllowManagementOS $true).Name
 }
