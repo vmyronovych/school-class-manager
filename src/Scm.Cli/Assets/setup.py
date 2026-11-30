@@ -125,7 +125,7 @@ def install(args):
                 run('samba-tool', 'user', 'create', args.teacher)
             run('samba-tool', 'group', 'addmembers', 'vchyteli', args.teacher)
             teacher_pending.unlink(missing_ok=True)
-        print('\nПанель готова. ' + url, flush=True)
+        print('\nПанель відповідає у віртуальній машині.', flush=True)
 
 
 if __name__ == '__main__':

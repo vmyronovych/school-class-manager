@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.ComponentModel;
+using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
@@ -50,7 +51,7 @@ internal sealed class SetupCommand : Command<SetupOptions>
             throw new FileNotFoundException($"Для встановлення потрібні {archive} та файл .sha256 поруч. Як зібрати архів, описано в docs/development.md.");
 
         AnsiConsole.WriteLine($"Готую комплект для встановлення з {Path.GetFileName(archive)}.");
-        var python = OperatingSystem.IsWindows() ? "python" : "python3";
+        var python = SetupHost.DevelopmentPython;
         var start = new ProcessStartInfo(python) { UseShellExecute = false };
         foreach (var arg in new[] { Path.Combine(root.FullName, "deploy", "dev-setup.py"), archive, "--instance", instance })
             start.ArgumentList.Add(arg);
@@ -76,9 +77,9 @@ internal sealed class SetupCommand : Command<SetupOptions>
         var version = typeof(SetupCommand).Assembly.GetName().Version!.ToString(3);
         var bundle = Path.Combine(AppContext.BaseDirectory, $"scm-{version}-{arch}.tar.gz");
         var windowsCli = Path.Combine(AppContext.BaseDirectory, "scm.exe");
-        var checks = new SetupChecks();
+        var checks = new SetupHost();
         bool sourceBuild = arch.Length == 0 && digest.Length == 0 && Host.Metadata("AgentHash").Length == 0;
-        if (sourceBuild && !settings.CheckOnly && SetupChecks.HostArchitecture is string hostArch)
+        if (sourceBuild && !settings.CheckOnly && SetupHost.HostArchitecture is string hostArch)
             return RunFromCheckout(version, hostArch, instance);
         if (!sourceBuild)
             checks.InspectBundle(bundle, digest, windowsCli, arch);
@@ -91,24 +92,12 @@ internal sealed class SetupCommand : Command<SetupOptions>
         {
             if (instance != "school-server") throw new InvalidOperationException("Для нового сервера використайте назву school-server.");
             if (!AnsiConsole.Confirm("Створити Ubuntu VM для школи?", false)) return 1;
-            string network;
-            if (OperatingSystem.IsWindows())
-            {
-                network = Host.PowerShell("network.ps1", true);
-            }
-            else
-            {
-                using var networks = JsonDocument.Parse(Mp(true, "networks", "--format", "json"));
-                var names = networks.RootElement.GetProperty("list").EnumerateArray().Select(n => n.GetProperty("name").GetString()!);
-                network = AnsiConsole.Prompt(new SelectionPrompt<string>().Title("Мережа шкільного класу").AddChoices(names));
-            }
+            var network = SetupHost.SelectNetwork();
             var disk = AnsiConsole.Prompt(new TextPrompt<int>("Обсяг диска VM у ГіБ").DefaultValue(64).Validate(n => n >= 16));
             Mp(false, "launch", "24.04", "--name", instance, "--network", network, "--cpus", "2", "--memory", "4G",
                 "--disk", FormattableString.Invariant($"{disk}G"));
         }
-        else Mp(false, "start", instance);
-        if (OperatingSystem.IsWindows() && checks.HyperV)
-            Host.PowerShell("vm-start.ps1", false, ("SCM_INSTANCE", instance));
+        checks.StartExistingVm(instance);
 
         string Guest(bool capture, params string[] args) => Mp(capture, ["exec", instance, "--", .. args]);
         if (Guest(true, "hostname", "-s") != "school-server" || Guest(true, "dpkg", "--print-architecture") != arch)
@@ -149,6 +138,8 @@ internal sealed class SetupCommand : Command<SetupOptions>
         var remote = Guest(true, "mktemp", "-d", "/tmp/scm-setup.XXXXXXXXXX");
         if (!Regex.IsMatch(remote, "^/tmp/scm-setup[.][A-Za-z0-9]{10}$")) throw new InvalidDataException("Невідомий шлях у VM.");
         var local = Directory.CreateTempSubdirectory("scm-setup-");
+        string kit;
+        string caHash;
         try
         {
             var script = Path.Combine(local.FullName, "setup.py");
@@ -159,25 +150,73 @@ internal sealed class SetupCommand : Command<SetupOptions>
             var share = $"/var/lib/samba/sysvol/{realm}/scripts/scm";
             var msi = $"ScmAgent-{version}-x64.msi";
             Guest(false, "sudo", "install", "-m", "0644", share + "/" + msi, remote + "/" + msi);
-            Guest(false, "sudo", "install", "-m", "0644", share + "/school-ca.cer", remote + "/school-ca.cer");
+            Guest(false, "sudo", "openssl", "x509", "-in", "/etc/scm-panel/lab-ca.crt", "-outform", "der", "-out", remote + "/school-ca.cer");
+            Guest(false, "sudo", "chmod", "0644", remote + "/school-ca.cer");
+            Guest(false, "curl", "--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "10",
+                "-o", remote + "/public.cer", $"http://{address}:8080/school-ca.cer");
+            Guest(false, "cmp", remote + "/school-ca.cer", remote + "/public.cer");
+            Guest(false, "sudo", "curl", "--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "10",
+                "--cacert", "/etc/scm-panel/lab-ca.crt", $"https://{address}:8443/healthz");
             Mp(false, "transfer", $"{instance}:{remote}/{msi}", Path.Combine(local.FullName, msi));
             Mp(false, "transfer", $"{instance}:{remote}/school-ca.cer", Path.Combine(local.FullName, "school-ca.cer"));
             if (Host.Hash(Path.Combine(local.FullName, msi)) != Host.Metadata("AgentHash"))
                 throw new InvalidDataException("Сервер видав інший інсталятор агента.");
-            var kit = Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, $"school-{realm}-{Guid.NewGuid():N}")).FullName;
+            kit = Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, $"school-{realm}-{Guid.NewGuid():N}")).FullName;
             File.Copy(Path.Combine(local.FullName, msi), Path.Combine(kit, msi));
             File.Copy(Path.Combine(local.FullName, "school-ca.cer"), Path.Combine(kit, "school-ca.cer"));
+            caHash = Host.Hash(Path.Combine(local.FullName, "school-ca.cer"));
             File.WriteAllText(Path.Combine(kit, "school.json"), JsonSerializer.Serialize(new { realm, domain, address,
-                caSha256 = Host.Hash(Path.Combine(local.FullName, "school-ca.cer")), agentSha256 = Host.Metadata("AgentHash"), msi }));
+                caSha256 = caHash, agentSha256 = Host.Metadata("AgentHash"), msi }));
             File.Copy(windowsCli, Path.Combine(kit, "scm.exe"));
-            AnsiConsole.WriteLine($"Комплект учнівського ПК: {kit}");
-            AnsiConsole.WriteLine($"Панель учителя: https://school-server.{realm}:8443");
+            var archive = Path.Combine(local.FullName, "scm-workstation.zip");
+            using (var zip = ZipFile.Open(archive, ZipArchiveMode.Create))
+                foreach (var file in new[] { "scm.exe", msi, "school.json", "school-ca.cer" })
+                    zip.CreateEntryFromFile(Path.Combine(kit, file), file, CompressionLevel.Fastest);
+            Mp(false, "transfer", archive, $"{instance}:{remote}/scm-workstation.zip");
+            var release = Guest(true, "readlink", "-f", "/opt/scm-panel/current");
+            var stagedKit = release + "/.workstation-" + Guid.NewGuid().ToString("N");
+            Guest(false, "sudo", "install", "-m", "0640", "-g", "scm", remote + "/scm-workstation.zip", stagedKit);
+            Guest(false, "sudo", "mv", "-fT", stagedKit, release + "/scm-workstation.zip");
         }
         finally
         {
             local.Delete(true);
             Guest(false, "rm", "-rf", "--", remote);
         }
+        var panel = new Uri($"https://school-server.{realm}:8443");
+        var dnsResult = "Перевірку не завершено";
+        try
+        {
+            dnsResult = PanelDns.Configure(realm, panel.Host, IPAddress.Parse(address), cancellationToken)
+                ? $"Підтверджено адресу {address}"
+                : "Адресу не підтверджено. Налаштування DNS пропущено.";
+        }
+        finally
+        {
+            PrintSummary(panel, realm, domain, instance, address, teacher, kit, dnsResult, caHash);
+        }
         return 0;
+    }
+
+    private static void PrintSummary(Uri panel, string realm, string domain, string instance, string address,
+        string teacher, string kit, string dnsResult, string caHash)
+    {
+        var table = new Table().RoundedBorder().Title("[bold]Підсумок налаштування[/]")
+            .AddColumn("Параметр").AddColumn("Результат");
+        var url = Markup.Escape(panel.AbsoluteUri);
+        table.AddRow("Вебпанель", $"[link={url}][cyan underline]{url}[/][/]");
+        table.AddRow("Стан панелі", "Відповідає у віртуальній машині");
+        table.AddRow("Логін учителя", Markup.Escape(teacher));
+        table.AddRow("Домен", Markup.Escape($"{realm} ({domain})"));
+        table.AddRow("Сервер (VM)", Markup.Escape($"{instance} · {address}"));
+        table.AddRow("DNS на цьому комп’ютері", Markup.Escape(dnsResult));
+        var certificateUrl = $"http://{address}:8080/school-ca.cer";
+        var joinUrl = $"https://{address}:8443/devices/add";
+        table.AddRow("Кореневий сертифікат школи", $"[link={certificateUrl}]{certificateUrl}[/]");
+        table.AddRow("SHA-256 сертифіката", caHash);
+        table.AddRow("Комплект учнівського ПК", Markup.Escape(kit));
+        table.AddRow("Додати учнівський ПК", $"[link={joinUrl}]{joinUrl}[/]");
+        AnsiConsole.WriteLine();
+        AnsiConsole.Write(table);
     }
 }

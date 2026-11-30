@@ -9,15 +9,17 @@ const pupil = { login: 'student1', displayName: 'Іван Петренко', ena
 let signedIn = true;
 let failList = false;
 let failFiles = false;
+let admin = false;
 const calls: string[] = [];
 
 beforeEach(() => {
   // React Router uses Node's Request; pair it with a Node AbortSignal, not jsdom's.
   vi.stubGlobal('AbortController', transferableAbortController().constructor);
-  signedIn = true; failList = false; failFiles = false; calls.length = 0;
+  signedIn = true; failList = false; failFiles = false; admin = false; calls.length = 0;
   vi.stubGlobal('fetch', vi.fn(async (path: string, options?: RequestInit) => {
     calls.push(path);
-    if (path === '/api/me') return Response.json(signedIn ? teacher : { code: 'credentials' }, { status: signedIn ? 200 : 401 });
+    if (path === '/api/me') return Response.json(signedIn ? { ...teacher, role: admin ? 'Admin' : 'Teacher' } : { code: 'credentials' }, { status: signedIn ? 200 : 401 });
+    if (path === '/api/devices/workstation-kit' && options?.method === 'HEAD') return new Response(null);
     if (path === '/api/auth/csrf') return Response.json({ token: 'test-csrf' });
     if (path === '/api/auth/login') { signedIn = true; return Response.json(teacher); }
     if (path === '/api/auth/logout') { signedIn = false; return new Response(null, { status: 204 }); }
@@ -39,6 +41,13 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 function renderApp() { render(<App router={createMemoryRouter(routes, { initialEntries: ['/students'] })} />); }
 
 describe('Pupil panel', () => {
+  it('offers the Windows kit on the administrator setup page', async () => {
+    admin = true;
+    render(<App router={createMemoryRouter(routes, { initialEntries: ['/devices/add'] })} />);
+    await screen.findByText('Завантажити комплект для Windows x64');
+    const download = await screen.findByRole('link', { name: /Завантажити комплект для Windows x64/ });
+    expect(download).toHaveAttribute('href', '/api/devices/workstation-kit');
+  });
   it('opens pupil folders, downloads a named file and navigates back', async () => {
     const objectUrl = vi.fn(() => 'blob:test');
     const revoke = vi.fn();

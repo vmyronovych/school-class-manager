@@ -3,12 +3,30 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>scm</AssemblyName>
     <RootNamespace>Scm.Cli</RootNamespace>
+    <!-- An explicit publish target takes precedence over the developer's OS. -->
+    <ScmTargetRid>$(RuntimeIdentifier)</ScmTargetRid>
+    <ScmTargetRid Condition="'$(ScmTargetRid)' == ''">$(NETCoreSdkRuntimeIdentifier)</ScmTargetRid>
+    <ScmPlatform>Unsupported</ScmPlatform>
+    <ScmPlatform Condition="$(ScmTargetRid.StartsWith('win-'))">Windows</ScmPlatform>
+    <ScmPlatform Condition="$(ScmTargetRid.StartsWith('osx-'))">MacOS</ScmPlatform>
+    <DefineConstants Condition="'$(ScmPlatform)' == 'Windows'">$(DefineConstants);SCM_WINDOWS</DefineConstants>
+    <DefineConstants Condition="'$(ScmWorkstationOnly)' == 'true'">$(DefineConstants);SCM_WORKSTATION</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Spectre.Console.Cli" Version="0.57.2" />
-    <EmbeddedResource Include="Assets/*" />
+    <Compile Remove="Platforms/**/*.cs" />
+    <Compile Include="Platforms/$(ScmPlatform)/*.cs" />
+    <EmbeddedResource Include="Assets/*.py" />
+    <EmbeddedResource Include="Platforms/$(ScmPlatform)/*.ps1;Platforms/$(ScmPlatform)/*.sh"
+                      LogicalName="Scm.Cli.Assets.%(Filename)%(Extension)" />
     <AssemblyMetadata Include="BundleHash" Value="$(ScmBundleHash)" />
     <AssemblyMetadata Include="AgentHash" Value="$(ScmAgentHash)" />
     <AssemblyMetadata Include="BundleArchitecture" Value="$(ScmBundleArchitecture)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(ScmWorkstationOnly)' == 'true'">
+    <Compile Remove="**/*.cs" />
+    <Compile Include="Program.cs;Host.cs;Platforms/Windows/JoinCommand.cs;Platforms/Windows/PowerShell.cs" />
+    <EmbeddedResource Remove="Assets/*;Platforms/Windows/*.ps1" />
+    <EmbeddedResource Include="Platforms/Windows/join.ps1" LogicalName="Scm.Cli.Assets.join.ps1" />
   </ItemGroup>
 </Project>

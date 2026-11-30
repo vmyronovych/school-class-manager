@@ -22,7 +22,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         stage = Path(folder)
         # A workstation needs a standalone Windows CLI even when the developer uses a Mac.
-        bundle.publish_cli('win-x64', stage / 'windows')
+        bundle.publish_cli('win-x64', stage / 'windows', workstation=True)
         (stage / 'windows/scm.exe').replace(stage / 'scm.exe')
         try:
             os.link(bundle.path, stage / bundle.path.name)

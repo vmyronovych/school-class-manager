@@ -12,6 +12,43 @@ namespace Scm.Api.Tests;
 
 public sealed class PupilApiTests
 {
+    [Fact]
+    public async Task NewWorkstationDownloadsOnlyTheCertificateUntilAdminSignsInOverHttps()
+    {
+        var release = System.IO.Directory.CreateTempSubdirectory();
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(release.FullName, "school-ca.cer"), "public test certificate");
+            await using var factory = new PanelFactory();
+            await using var site = factory.WithWebHostBuilder(b => b.UseContentRoot(release.FullName)
+                .UseSetting("Kestrel:Endpoints:Certificate:Url", "http://127.0.0.1:8080"));
+            using var http = site.CreateClient();
+            using var certificate = await http.GetAsync(new Uri("/school-ca.cer", UriKind.Relative));
+            (await certificate.Content.ReadAsStringAsync()).Should().Be("public test certificate");
+            certificate.Content.Headers.ContentDisposition!.FileNameStar.Should().Be("school-ca.cer");
+            var kit = new Uri("/api/devices/workstation-kit", UriKind.Relative);
+            foreach (var path in new[] { "/", "/devices/add", "/api/auth/csrf", kit.ToString(), "/ca.key" })
+                (await http.GetAsync(new Uri(path, UriKind.Relative))).StatusCode.Should().Be(HttpStatusCode.NotFound);
+            (await http.PostAsJsonAsync("/api/auth/login", new LoginRequest("teacher1", "example-only"))).StatusCode.Should().Be(HttpStatusCode.NotFound);
+
+            using var https = site.CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = new Uri("https://localhost") });
+            (await https.GetAsync(kit)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+            await SignIn(https);
+            var actor = new TeacherSession("teacher1", "Учитель", "Teacher", "test-sid");
+            factory.Directory.SessionAsync(Arg.Any<TeacherSession>(), Arg.Any<CancellationToken>()).Returns(actor);
+            (await https.GetAsync(kit)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+            factory.Directory.SessionAsync(Arg.Any<TeacherSession>(), Arg.Any<CancellationToken>()).Returns(actor with { Role = "Admin" });
+            (await https.GetAsync(kit)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+            await File.WriteAllTextAsync(Path.Combine(release.FullName, "scm-workstation.zip"), "test kit");
+            using var head = new HttpRequestMessage(HttpMethod.Head, kit);
+            (await https.SendAsync(head)).StatusCode.Should().Be(HttpStatusCode.OK);
+            using var download = await https.GetAsync(kit);
+            (await download.Content.ReadAsStringAsync()).Should().Be("test kit");
+            download.Content.Headers.ContentDisposition!.FileNameStar.Should().Be("scm-workstation.zip");
+        }
+        finally { release.Delete(true); }
+    }
+
     [Theory]
     [InlineData("/api/students/student1/files")]
     [InlineData("/api/students/student1/download?path=lesson.txt")]

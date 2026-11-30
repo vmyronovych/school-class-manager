@@ -38,9 +38,11 @@ class ServerBundle:
         return ['-p:Version=' + self.version, '-p:ScmBundleHash=' + self.digest,
                 '-p:ScmAgentHash=' + self.agent_digest, '-p:ScmBundleArchitecture=' + self.architecture]
 
-    def publish_cli(self, rid, target):
+    def publish_cli(self, rid, target, *, workstation=False):
+        if workstation and rid != 'win-x64':
+            raise ValueError('The workstation CLI requires win-x64.')
         subprocess.run(['dotnet', 'publish', PROJECT, '-c', 'Release', '-r', rid,
                         '--self-contained', 'true', '-p:PublishSingleFile=true', '-p:DebugType=None',
                         '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:EnableCompressionInSingleFile=true',
-                        *self.properties(), '-o', target], check=True)
+                        *self.properties(), '-p:ScmWorkstationOnly=' + str(workstation).lower(), '-o', target], check=True)
         return target / ('scm.exe' if rid == 'win-x64' else 'scm')

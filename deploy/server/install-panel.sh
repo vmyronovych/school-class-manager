@@ -36,8 +36,9 @@ python3 "$assets/setup-folder-redirection.py"
 bash "$assets/panel-tls.sh"
 netlogon=/var/lib/samba/sysvol/"$realm"/scripts
 install -d -m 755 "$netlogon/scm"
-openssl x509 -in /etc/scm-panel/lab-ca.crt -outform der -out "$netlogon/scm/school-ca.cer"
-chmod 644 "$netlogon/scm/school-ca.cer"
+openssl x509 -in /etc/scm-panel/lab-ca.crt -outform der -out "$target/school-ca.cer"
+chmod 644 "$target/school-ca.cer"
+install -m 644 "$target/school-ca.cer" "$netlogon/scm/school-ca.cer"
 msi=ScmAgent-$version-x64.msi
 if [[ -e "$netlogon/scm/$msi" ]] && ! cmp -s "$msi" "$netlogon/scm/$msi"; then
   echo 'MSI version already published with different content; increment the release version.' >&2

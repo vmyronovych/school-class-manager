@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 jobs:
-  build:
+  tests:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -20,36 +20,60 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: sudo apt-get update && sudo apt-get install -y wixl msitools
       - run: dotnet test -c Release
       - run: python3 tests/test_setup_site.py
+      - run: python3 tests/test_panel_tls.py
       - run: python3 tests/test_source_cli.py
+      - run: python3 tests/test_cli_targets.py
       - run: python3 tests/test_folder_redirection.py
-      - run: bash deploy/package.sh amd64
+      - run: npm --prefix web ci
+      - run: npm --prefix web test -- --run
+  windows-bundle:
+    uses: ./.github/workflows/server-bundle.yml
+    with:
+      arch: amd64
+  mac-bundle:
+    uses: ./.github/workflows/server-bundle.yml
+    with:
+      arch: arm64
+  windows:
+    needs: windows-bundle
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: school-server-amd64
+          path: out
       - name: Package the offline Windows setup wizard
-        run: python3 deploy/package-cli.py out/scm-*-amd64.tar.gz win-x64
+        shell: pwsh
+        run: python deploy/package-cli.py (Get-ChildItem out/*-amd64.tar.gz).FullName win-x64
       - uses: actions/upload-artifact@v4
         with:
           name: scm-setup-win-x64
           path: out/scm-setup-*-win-x64.zip
-      - run: npm --prefix web test -- --run
-      - name: Extract the same MSI that schools receive
-        run: tar -xzf out/scm-*-amd64.tar.gz -C out --wildcards './*.msi'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: school-server-amd64
-          path: |
-            out/*.tar.gz
-            out/*.sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: msi
-          path: out/*.msi
-  windows:
-    needs: build
-    runs-on: windows-2025
-    steps:
-      - uses: actions/checkout@v4
+      - name: Verify Windows school DNS policy and repeated setup
+        shell: powershell
+        run: |
+          $env:SCM_REALM = "scm-$([guid]::NewGuid().ToString('N')).test"
+          $env:SCM_ADDRESS = '192.0.2.53'
+          $configure = [scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path src/Scm.Cli/Platforms/Windows/panel-dns.ps1)))
+          try {
+            & $configure
+            & $configure
+            $rules = @(Get-DnsClientNrptRule | Where-Object Namespace -contains ".$env:SCM_REALM")
+            if ($rules.Count -ne 1 -or $rules[0].NameServers -ne $env:SCM_ADDRESS) { throw 'Incorrect DNS rule' }
+            $env:SCM_ADDRESS = '192.0.2.54'
+            $rejected = $false
+            try { & $configure } catch { $rejected = $true }
+            if (!$rejected) { throw 'Conflicting DNS rule was accepted' }
+          } finally {
+            Get-DnsClientNrptRule | Where-Object Namespace -contains ".$env:SCM_REALM" |
+              ForEach-Object { Remove-DnsClientNrptRule -Name $_.Name -Force }
+          }
       - uses: actions/download-artifact@v4
         with:
           name: msi
@@ -59,10 +83,6 @@ jobs:
         run: |
           $msi = (Get-ChildItem out/*.msi).FullName
           python tests/windows-agent/smoke.py $msi
-      - uses: actions/download-artifact@v4
-        with:
-          name: scm-setup-win-x64
-          path: out
       - name: Run the packaged CLI and validate Windows PowerShell scripts
         shell: powershell
         run: |
@@ -73,7 +93,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & out/kit/scm.exe join --help
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Get-ChildItem src/Scm.Cli/Assets/*.ps1 | ForEach-Object {
+          Get-ChildItem src/Scm.Cli/Platforms/Windows/*.ps1 | ForEach-Object {
             $errors = $null
             $null = [System.Management.Automation.Language.Parser]::ParseInput(
               [IO.File]::ReadAllText($_.FullName), [ref]$null, [ref]$errors)
@@ -82,3 +102,33 @@ jobs:
           & out/kit/scm.exe join --kit out
           if ($LASTEXITCODE -ne 1) { throw 'Missing kit must fail before changing the PC' }
           exit 0
+  macos:
+    needs: mac-bundle
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: school-server-arm64
+          path: out
+      - name: Package and run the offline macOS setup wizard
+        run: |
+          python3 deploy/package-cli.py out/*-arm64.tar.gz osx-arm64
+          unzip -q out/scm-setup-*-osx-arm64.zip -d out/kit
+          python3 tests/test_setup_checks.py out/kit/scm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scm-setup-osx-arm64
+          path: out/scm-setup-*-osx-arm64.zip
+      - name: Verify macOS school DNS policy and repeated setup
+        run: |
+          realm="scm-$(uuidgen).test"
+          rule="/private/etc/resolver/$realm"
+          trap 'sudo rm -f "$rule"' EXIT
+          sudo /bin/sh src/Scm.Cli/Platforms/MacOS/panel-dns.sh "$realm" 192.0.2.53
+          sudo /bin/sh src/Scm.Cli/Platforms/MacOS/panel-dns.sh "$realm" 192.0.2.53
+          if sudo /bin/sh src/Scm.Cli/Platforms/MacOS/panel-dns.sh "$realm" 192.0.2.54; then exit 1; fi
+          test "$(cat "$rule")" = "nameserver 192.0.2.53"
