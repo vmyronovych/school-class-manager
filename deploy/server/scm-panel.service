@@ -11,6 +11,7 @@ ExecStart=/opt/scm-panel/current/Scm.Api
 Environment=ASPNETCORE_ENVIRONMENT=Production
 Environment=DOTNET_gcServer=0
 Environment=ASPNETCORE_Kestrel__Endpoints__Https__Url=https://0.0.0.0:8443
+Environment=ASPNETCORE_Kestrel__Endpoints__Certificate__Url=http://0.0.0.0:8080
 Environment=ASPNETCORE_Kestrel__Endpoints__Https__Certificate__Path=/etc/scm-panel/server.pfx
 Environment=DataProtectionPath=/var/lib/scm-panel/keys
 UMask=0077

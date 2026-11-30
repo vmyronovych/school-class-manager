@@ -11,6 +11,14 @@ public static class DeviceEndpoints
 {
     public static void MapDevices(this WebApplication app)
     {
+        app.MapMethods("/api/devices/workstation-kit", [HttpMethods.Head, HttpMethods.Get], async (HttpContext ctx, IStudentAdministration directory, CancellationToken ct) =>
+        {
+            var session = await directory.SessionAsync(PupilEndpoints.Actor(ctx.User), ct);
+            if (session.Role != "Admin") return Results.Forbid();
+            var path = Path.Combine(app.Environment.ContentRootPath, "scm-workstation.zip");
+            return File.Exists(path) ? Results.File(path, "application/zip", "scm-workstation.zip")
+                : Results.NotFound(new ApiError("kit_missing"));
+        }).RequireAuthorization("Teacher").Produces(StatusCodes.Status200OK, contentType: "application/zip");
         app.MapGet("/api/devices", async (HttpContext ctx, IStudentAdministration directory, DeviceReports reports, CancellationToken ct) =>
         {
             await directory.SessionAsync(PupilEndpoints.Actor(ctx.User), ct);

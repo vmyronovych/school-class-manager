@@ -54,6 +54,22 @@ builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = 
 
 var app = builder.Build();
 
+if (app.Configuration["Kestrel:Endpoints:Certificate:Url"] is not null)
+{
+    app.MapWhen(ctx => !ctx.Request.IsHttps, branch => branch.Run(async ctx =>
+    {
+        var certificate = Path.Combine(app.Environment.ContentRootPath, "school-ca.cer");
+        if (!HttpMethods.IsGet(ctx.Request.Method) || ctx.Request.Path != "/school-ca.cer" || !File.Exists(certificate))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+        ctx.Response.Headers.CacheControl = "no-store";
+        ctx.Response.Headers.XContentTypeOptions = "nosniff";
+        await Results.File(certificate, "application/pkix-cert", "school-ca.cer").ExecuteAsync(ctx);
+    }));
+}
+
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";

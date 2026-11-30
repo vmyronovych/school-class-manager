@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Alert, Button, Flex, Form, Input, Modal, Popconfirm, Table, Typography } from 'antd';
@@ -28,7 +29,10 @@ export function Devices() {
   return <Flex vertical gap={16}>
     <Flex justify="space-between" align="center">
       <Typography.Title level={2}>{t('devices.title')}</Typography.Title>
-      <Button onClick={() => void devices.refetch()} loading={devices.isFetching}>{t('panel.refresh')}</Button>
+      <Flex gap={8} wrap>
+        {admin && <Link to="/devices/add">{t('devices.connect')}</Link>}
+        <Button onClick={() => void devices.refetch()} loading={devices.isFetching}>{t('panel.refresh')}</Button>
+      </Flex>
     </Flex>
     {admin && <Form layout="inline" onFinish={({ name }) => void register(name.trim(), false)}>
       <Form.Item name="name" label={t('devices.pc')} rules={[{ required: true }, { pattern: /^[a-z0-9](?:[a-z0-9-]{0,13}[a-z0-9])?$/i, message: t('devices.nameHint') }]}>

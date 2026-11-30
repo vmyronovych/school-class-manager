@@ -1,0 +1,38 @@
+name: Build school server bundle
+on:
+  workflow_call:
+    inputs:
+      arch:
+        required: true
+        type: string
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y wixl msitools
+      - run: bash deploy/package.sh "$SERVER_ARCH"
+        env:
+          SERVER_ARCH: ${{ inputs.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: school-server-${{ inputs.arch }}
+          path: |
+            out/*.tar.gz
+            out/*.sha256
+      - name: Extract the same MSI that schools receive
+        if: inputs.arch == 'amd64'
+        run: tar -xzf out/scm-*-amd64.tar.gz -C out --wildcards './*.msi'
+      - uses: actions/upload-artifact@v4
+        if: inputs.arch == 'amd64'
+        with:
+          name: msi
+          path: out/*.msi
